@@ -159,3 +159,38 @@ async fn bad_settings_are_refused_before_a_browser_starts() {
     .await;
     assert_eq!(status, 400, "{body}");
 }
+
+/// Sites behind bot checks refuse a browser that says it is automated; this one does not.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_browser_does_not_announce_automation() {
+    let (site, _) = site().await;
+    let adapter = serve(router(App { chrome: chrome(), sessions: Arc::default() })).await;
+    let settings = json!({
+        "start": format!("{site}/login"),
+        "capture": {
+            "WEBDRIVER": {"script": "String(navigator.webdriver)"},
+            "AGENT": {"script": "navigator.userAgent"},
+        },
+    });
+    let (status, started) = json(
+        reqwest::Method::POST,
+        format!("{adapter}/sessions"),
+        Some(json!({"plugin": "probe", "settings": settings})),
+    )
+    .await;
+    assert_eq!(status, 200, "{started}");
+    let id = started["id"].as_str().unwrap();
+    let mut seen = Value::Null;
+    for _ in 0..30 {
+        let (_, s) = json(reqwest::Method::GET, format!("{adapter}/sessions/{id}"), None).await;
+        if s["state"] != "waiting" {
+            seen = s;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    }
+    assert_eq!(seen["state"], "done", "{seen}");
+    assert_eq!(seen["secrets"]["WEBDRIVER"], "false", "{seen}");
+    let agent = seen["secrets"]["AGENT"].as_str().unwrap();
+    assert!(agent.contains("Chrome/") && !agent.contains("Headless"), "{agent}");
+}

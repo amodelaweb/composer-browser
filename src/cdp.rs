@@ -42,12 +42,18 @@ pub struct Browser {
 const START_TIMEOUT: Duration = Duration::from_secs(60);
 
 impl Browser {
-    /// Starts `chrome` headless with an empty profile and opens a page of `width` x `height`.
+    /// Starts `chrome` with an empty profile and opens a page of `width` x `height`. With a
+    /// display (`DISPLAY`, e.g. Xvfb in the container) it runs as a normal windowed browser:
+    /// sites behind bot checks (Cloudflare Turnstile, Rappi) refuse headless ones.
     pub async fn launch(chrome: &str, width: u32, height: u32) -> anyhow::Result<Self> {
         let profile = std::env::temp_dir().join(format!("composer-browser-{}", random_id()));
         let mut cmd = Command::new(chrome);
+        if std::env::var_os("DISPLAY").is_none_or(|d| d.is_empty()) {
+            cmd.arg("--headless=new");
+        }
         cmd.args([
-            "--headless=new",
+            // A person signs in here: the page has no reason to see an automated browser.
+            "--disable-blink-features=AutomationControlled",
             "--remote-debugging-port=0",
             "--no-first-run",
             "--no-default-browser-check",
@@ -120,6 +126,12 @@ impl Browser {
         // Headless pages paint only in front; screenshots need it.
         b.send_browser("Target.activateTarget", json!({"targetId": target_id})).await?;
         b.send("Page.enable", json!({})).await?;
+        // Headless Chrome names itself in the user agent; say what a person's Chrome says.
+        let version = b.send_browser("Browser.getVersion", json!({})).await?;
+        if let Some(ua) = version["userAgent"].as_str().filter(|ua| ua.contains("HeadlessChrome")) {
+            b.send("Emulation.setUserAgentOverride", json!({"userAgent": ua.replace("HeadlessChrome", "Chrome")}))
+                .await?;
+        }
         b.send("Page.bringToFront", json!({})).await?;
         b.send("Network.enable", json!({})).await?;
         b.send("Runtime.enable", json!({})).await?;
